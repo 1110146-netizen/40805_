@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>逼真麥塊世界</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            cursor: pointer;
+        }
+        canvas {
+            display: block;
+            touch-action: none;
+        }
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 10px;
+            height: 10px;
+            border: 2px solid white;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            box-shadow: 0 0 5px rgba(0, 0, 0, 0.5);
+        }
+        #instructions {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: rgba(0, 0, 0, 0.75);
+            color: white;
+            padding: 20px 40px;
+            border-radius: 12px;
+            text-align: center;
+            line-height: 1.6;
+            transition: opacity 0.3s;
+        }
+    </style>
+</head>
+<body>
+    <div id="crosshair"></div>
+    <div id="instructions" class="shadow-lg">
+        <h1 class="text-2xl font-bold mb-4">點擊開始建造！</h1>
+        <p class="mb-2"><strong>W, A, S, D</strong> - 移動</p>
+        <p class="mb-2"><strong>滑鼠左鍵</strong> - 破壞方塊</p>
+        <p class="mb-2"><strong>滑鼠右鍵</strong> - 放置方塊</p>
+        <p class="mb-2"><strong>滑鼠移動</strong> - 轉動視角</p>
+        <p class="text-sm mt-4 text-gray-400">點擊畫面即可鎖定滑鼠並開始遊戲</p>
+    </div>
+    
+    <!-- PointerLockControls 現在使用傳統的 script 標籤載入 -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/PointerLockControls.js"></script>
+
+    <script>
+        let camera, scene, renderer, controls;
+        let raycaster;
+        let isPlaying = false;
+
+        const objects = [];
+        const mouse = new THREE.Vector2();
+        const halfPI = Math.PI / 2;
+
+        const blocker = document.getElementById('instructions');
+        const crosshair = document.getElementById('crosshair');
+
+        const colors = {
+            grass: 0x6e9c4c,
+            dirt: 0x8a5a44,
+            stone: 0x808080,
+            wood: 0x6e4a2a,
+            sand: 0xf4a460
+        };
+
+        const materials = {
+            grass: new THREE.MeshLambertMaterial({ color: colors.grass }),
+            dirt: new THREE.MeshLambertMaterial({ color: colors.dirt }),
+            stone: new THREE.MeshLambertMaterial({ color: colors.stone }),
+            wood: new THREE.MeshLambertMaterial({ color: colors.wood }),
+            sand: new THREE.MeshLambertMaterial({ color: colors.sand }),
+        };
+
+        const geometry = new THREE.BoxGeometry(1, 1, 1);
+        
+        let activeMaterial = materials.dirt;
+
+        function init() {
+            // 創建場景
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87ceeb); // 淺藍色天空
+            scene.fog = new THREE.Fog(0x87ceeb, 0, 750);
+
+            // 創建相機
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+
+            // 創建渲染器
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            // 添加燈光
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            directionalLight.position.set(0.5, 1, 0.75);
+            scene.add(directionalLight);
+
+            // 創建遊戲控制器
+            controls = new THREE.PointerLockControls(camera, document.body);
+
+            // 鎖定滑鼠，隱藏說明
+            controls.addEventListener('lock', function () {
+                blocker.style.opacity = '0';
+                blocker.style.pointerEvents = 'none';
+                crosshair.style.display = 'block';
+                isPlaying = true;
+            });
+            // 解鎖滑鼠，顯示說明
+            controls.addEventListener('unlock', function () {
+                blocker.style.opacity = '1';
+                blocker.style.pointerEvents = 'auto';
+                crosshair.style.display = 'none';
+                isPlaying = false;
+            });
+
+            scene.add(controls.getObject());
+
+            // 鍵盤移動
+            const keyState = {};
+            document.addEventListener('keydown', (event) => {
+                keyState[event.code] = true;
+            });
+            document.addEventListener('keyup', (event) => {
+                keyState[event.code] = false;
+            });
+
+            // 處理滑鼠點擊
+            renderer.domElement.addEventListener('mousedown', onMouseDown, false);
+            
+            raycaster = new THREE.Raycaster();
+
+            // 創建初始地面和方塊
+            createInitialWorld();
+
+            window.addEventListener('resize', onWindowResize, false);
+            document.addEventListener('click', () => {
+                if (!isPlaying) {
+                    controls.lock();
+                }
+            });
+
+            animate();
+        }
+
+        // 創建一個逼真的地形
+        function createInitialWorld() {
+            const groundSize = 50;
+            const blockHeight = 1;
+            const blockTypes = ['dirt', 'grass', 'stone', 'sand'];
+
+            // 隨機生成地形
+            for (let i = -groundSize; i < groundSize; i++) {
+                for (let j = -groundSize; j < groundSize; j++) {
+                    const blockType = blockTypes[Math.floor(Math.random() * blockTypes.length)];
+                    const mesh = new THREE.Mesh(geometry, materials[blockType]);
+                    mesh.position.set(i, -blockHeight, j);
+                    mesh.name = blockType;
+                    scene.add(mesh);
+                    objects.push(mesh);
+                }
+            }
+
+            // 在地面上隨機放置一些方塊
+            for (let i = 0; i < 250; i++) {
+                const x = Math.floor(Math.random() * 20) - 10;
+                const z = Math.floor(Math.random() * 20) - 10;
+                const mesh = new THREE.Mesh(geometry, materials.wood);
+                mesh.position.set(x, 0, z);
+                mesh.name = 'wood';
+                scene.add(mesh);
+                objects.push(mesh);
+            }
+        }
+
+        // 處理滑鼠點擊
+        function onMouseDown(event) {
+            if (!isPlaying) return;
+
+            // 取得滑鼠在畫面上的座標
+            const x = (event.clientX / window.innerWidth) * 2 - 1;
+            const y = -(event.clientY / window.innerHeight) * 2 + 1;
+            mouse.set(x, y);
+
+            // 透過 raycaster 找到被點擊的物體
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(objects);
+
+            if (intersects.length > 0) {
+                const intersect = intersects[0];
+                const face = intersect.face;
+                const point = intersect.point;
+                const object = intersect.object;
+                
+                // 左鍵破壞方塊
+                if (event.button === 0) {
+                    if (object !== undefined) {
+                        scene.remove(object);
+                        objects.splice(objects.indexOf(object), 1);
+                    }
+                } 
+                // 右鍵放置方塊
+                else if (event.button === 2) {
+                    const newMesh = new THREE.Mesh(geometry, activeMaterial);
+                    const normal = face.normal;
+                    newMesh.position.copy(object.position).add(normal);
+                    scene.add(newMesh);
+                    objects.push(newMesh);
+                }
+            }
+        }
+
+        // 調整視窗大小
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // 動畫迴圈
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (controls.isLocked === true) {
+                // 處理鍵盤輸入
+                const moveSpeed = 0.1;
+                if (keyState['KeyW']) controls.moveForward(moveSpeed);
+                if (keyState['KeyS']) controls.moveForward(-moveSpeed);
+                if (keyState['KeyA']) controls.moveRight(-moveSpeed);
+                if (keyState['KeyD']) controls.moveRight(moveSpeed);
+            }
+
+            renderer.render(scene, camera);
+        }
+        
+        // 載入時開始遊戲
+        window.onload = function() {
+            init();
+        }
+    </script>
+</body>
+</html>
